@@ -11,12 +11,32 @@
 
 const API = "https://elgoose.net/api/v2";
 const UA  = { "User-Agent": "GooseSetlistWidget/1.0" };
+const CACHE_FILE = "goose-setlist-cache.json";
 
 // Unicode escapes used to avoid encoding mojibake on copy/paste.
-const DOT = "\u2022";   // bullet
+const DOT = "\u2022";      // bullet
 const LIVE_DOT = "\u25CF"; // black circle
 
-async function getLatestShow() {
+function cachePath() {
+  const fm = FileManager.local();
+  return fm.joinPath(fm.cacheDirectory(), CACHE_FILE);
+}
+
+function readCache() {
+  const fm = FileManager.local();
+  const p = cachePath();
+  if (!fm.fileExists(p)) return null;
+  try { return JSON.parse(fm.readString(p)); }
+  catch (e) { return null; }
+}
+
+function writeCache(rows) {
+  const fm = FileManager.local();
+  try { fm.writeString(cachePath(), JSON.stringify(rows)); }
+  catch (e) { /* cache is best-effort */ }
+}
+
+async function fetchLatestShow() {
   const latest = new Request(`${API}/setlists.json?order_by=showdate&direction=desc&limit=1`);
   latest.headers = UA;
   const { data } = await latest.loadJSON();
@@ -27,6 +47,27 @@ async function getLatestShow() {
   full.headers = UA;
   const resp = await full.loadJSON();
   return resp.data || [];
+}
+
+// Fetch fresh data, fall back to cache on any network/parse failure.
+async function getLatestShow() {
+  try {
+    const rows = await fetchLatestShow();
+    if (rows && rows.length) writeCache(rows);
+    return rows;
+  } catch (e) {
+    const cached = readCache();
+    if (cached && cached.length) return cached;
+    throw e;
+  }
+}
+
+function locStr(r) {
+  return [r.city, r.state, r.country].filter(Boolean).join(", ");
+}
+
+function showUrl(r) {
+  return r.permalink ? `https://elgoose.net/setlists/${r.permalink}` : "https://elgoose.net/setlists/";
 }
 
 function groupSets(rows) {
@@ -75,6 +116,7 @@ function buildHomeWidget(rows, family) {
 
   const head = rows[0];
   const live = isToday(head.showdate);
+  w.url = showUrl(head);
 
   const topRow = w.addStack();
   topRow.centerAlignContent();
@@ -90,7 +132,7 @@ function buildHomeWidget(rows, family) {
   const dateLine = w.addText(`${fmtDate(head.showdate)} ${DOT} ${head.venuename}`);
   dateLine.font = Font.mediumSystemFont(family === "small" ? 10 : 12);
   dateLine.textColor = Color.white();
-  const loc = w.addText(`${head.city}, ${head.state}`);
+  const loc = w.addText(locStr(head));
   loc.font = Font.systemFont(family === "small" ? 9 : 10);
   loc.textColor = new Color("#999999");
 
@@ -132,6 +174,7 @@ function buildLockWidget(rows) {
 
   const head = rows[0];
   const live = isToday(head.showdate);
+  w.url = showUrl(head);
 
   const top = w.addStack();
   top.centerAlignContent();
@@ -142,20 +185,21 @@ function buildLockWidget(rows) {
   d.font = Font.systemFont(10);
 
   const sets = groupSets(rows);
-  // show the most recent set's last few songs (what you want during a live show)
-  const lastSet = sets[sets.length - 1];
-  const recent = lastSet.songs.slice(-4);
-  const line = recent.map((r, i) => {
-    const sep = i === recent.length - 1 ? "" : (r.transition || ", ");
-    return r.songname + sep;
-  }).join("").trim().replace(/[,\s]+$/, "");
+  const lastSet = sets.length ? sets[sets.length - 1] : null;
+  if (lastSet) {
+    // show the most recent set's last few songs (what you want during a live show)
+    const recent = lastSet.songs.slice(-4);
+    const line = recent.map((r, i) => {
+      const sep = i === recent.length - 1 ? "" : (r.transition || ", ");
+      return r.songname + sep;
+    }).join("").trim().replace(/[,\s]+$/, "");
+    const setHeader = w.addText(`${setLabel(lastSet)}: ${line}`);
+    setHeader.font = Font.systemFont(11);
+    setHeader.minimumScaleFactor = 0.6;
+    setHeader.lineLimit = 2;
+  }
 
-  const setHeader = w.addText(`${setLabel(lastSet)}: ${line}`);
-  setHeader.font = Font.systemFont(11);
-  setHeader.minimumScaleFactor = 0.6;
-  setHeader.lineLimit = 2;
-
-  const venue = w.addText(`${head.venuename} ${DOT} ${head.city}, ${head.state}`);
+  const venue = w.addText(`${head.venuename} ${DOT} ${locStr(head)}`);
   venue.font = Font.systemFont(9);
   venue.textOpacity = 0.7;
   venue.lineLimit = 1;
